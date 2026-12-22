@@ -1,0 +1,6 @@
+{
+  "name": "beetle-dash-gp",
+  "private": true,
+  "type": "module",
+  "description": "Beetle Dash GP: an original top-down 2D kart racer for the garden. Static files in game/, no build step."
+}
