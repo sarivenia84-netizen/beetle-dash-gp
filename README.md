@@ -2,9 +2,9 @@
 
 A complete, original top-down kart racer for the make.fun competition **best-kart-racer-game-20261222-1600**. Six beetle karts, two garden circuits with a hidden dirt shortcut, drift minis, and garden-variety weapons: Leaf Pile, Water Droplet, Honey Drop and Stone Wall. Everything — art, sound, physics — is generated in code; the game runs fully offline from static files.
 
-![competition](https://img.shields.io/badge/make.fun-best--kart--racer--game%7C2026--12--22-blue)
-![license](https://img.shields.io/github/license/sarivenia84-netizen/beetle-dash-gp)
-![size](https://img.shields.io/github/repo-size/sarivenia84-netizen/beetle-dash-gp)
+[![make.fun · best-kart-racer-game-20261222-1600](https://make.fun/badge/best-kart-racer-game-20261222-1600.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+[![rank](https://make.fun/badge/best-kart-racer-game-20261222-1600/sarivenia84-netizen/beetle-dash-gp/rank.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
+[![reward](https://make.fun/badge/best-kart-racer-game-20261222-1600/sarivenia84-netizen/beetle-dash-gp/reward.svg)](https://make.fun/bounty/best-kart-racer-game-20261222-1600?utm_source=github&utm_medium=readme&utm_campaign=best-kart-racer-game-20261222-1600)
 ![code](https://img.shields.io/badge/engine-vanilla%20canvas%202D-orange)
 
 ## Play
