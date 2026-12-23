@@ -1,44 +1,38 @@
-// Boot and the one loop: input is read every frame, the race advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), the renderer paints world, HUD and screen, and
-// the audio tracks the player's engine. The game moves across five screens: title, countdown,
-// racing, finish banner and results.
+// Boot and the one loop. Every frame: read input, advance the race in fixed 1/60 s steps
+// (several in a slow frame, none in a fast one), paint world + HUD + screen, feed the audio
+// the race's sound events, and track the player's engine. The game sits on the title screen
+// until Enter or the button; R restarts; M mutes.
 //
-// ?seed=N fixes the race's randomness and ?track=1 picks Thistle Rush. ?shot=NAME (title, grid,
-// race, items, finish) stages a deterministic screenshot scene instead of running the loop, paints
-// it twice and sets window.__shotReady.
-import { STEP, KART, TRACK_KEY, ORDINALS } from './config.js';
+// ?seed=N fixes the race's randomness, ?track=1 picks Thistle Rush, and ?shot=NAME stages a
+// deterministic screenshot scene instead of running the loop — it paints twice, then sets
+// window.__shotReady for the capture probe.
+
+import { STEP, FIELD, RACE, KART, TRACK_NAMES, TRACK_BLURBS } from './config.js';
 import { createRandom } from './random.js';
-import {
-  createInput, A_CONFIRM, A_ITEM, A_LEFT, A_MUTE, A_RESTART, A_RIGHT,
-} from './input.js';
-import {
-  createRace, EV_BEEP, EV_GO, EV_LAP, EV_FINAL, EV_PICKUP, EV_BOOST,
-  EV_SPIN, EV_WALL, EV_SPLASH, EV_BREAK, EV_FINISH,
-} from './race.js';
-import { I_BOOST, I_THROW } from './items.js';
+import { createRace } from './race.js';
 import { createAudio } from './audio.js';
-import { createRenderer } from './render.js';
-import { createHud } from './hud.js';
-import {
-  SCREEN_TITLE, SCREEN_COUNTDOWN, SCREEN_RACING, SCREEN_FINISH, SCREEN_RESULTS,
-  drawTitle, drawCountdown, drawBanner, drawResults, BUTTONS, hitButton,
-} from './screens.js';
+import { createInput } from './input.js';
 import { stageShot } from './shots.js';
+import { drawWorld } from './render.js';
+import { drawHud } from './hud.js';
+import {
+  SCREEN_TITLE, SCREEN_RESULTS, screenForPhase, drawTitle, drawResults,
+  BUTTONS, hitButton, clockTime,
+} from './screens.js';
 
-const MAX_FRAME = 0.25;
+const MAX_FRAME = 0.1;
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
-const trackParam = Number.parseInt(params.get('track') ?? '', 10);
+function readInt(param, fallback) {
+  const n = Number.parseInt(param ?? '', 10);
+  return Number.isInteger(n) ? n : fallback;
+}
 
-function readStored(key, fallback) {
+function readStored(key) {
   try {
-    const v = Number.parseInt(window.localStorage.getItem(key) ?? '', 10);
-    return Number.isInteger(v) ? v : fallback;
+    const v = Number.parseFloat(window.localStorage.getItem(key) ?? '');
+    return Number.isFinite(v) ? v : 0;
   } catch {
-    return fallback;
+    return 0;
   }
 }
 
@@ -46,172 +40,274 @@ function saveStored(key, value) {
   try {
     window.localStorage.setItem(key, String(value));
   } catch {
-    // Storage can be off (private windows): the choice then lasts this visit only.
+    // storage can be off; the choice then lasts this visit only
   }
 }
 
+const params = new URLSearchParams(window.location.search);
+const shotName = params.get('shot');
+const seedParam = readInt(params.get('seed'), -1);
+const trackParam = readInt(params.get('track'), 0);
+
 const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+canvas.width = FIELD.width;
+canvas.height = FIELD.height;
+
 const status = document.getElementById('status');
+
 const audio = createAudio();
-const renderer = createRenderer(canvas);
-const hud = createHud();
-let trackIndex = Number.isInteger(trackParam) ? Math.abs(trackParam) % 2 : readStored(TRACK_KEY, 0);
-let race = createRace(createRandom(seed + trackIndex * 7919), trackIndex);
-let screen = SCREEN_TITLE;
-let input = null;
+const input = createInput(canvas);
 
-// A small hook for headless checks: the current screen and the live race.
-window.__beetle = {
-  screen: () => screen,
-  phase: () => race.state.phase,
-  muted: () => audio.isMuted(),
-  race: () => race,
-};
+let trackIndex = Math.abs(trackParam || 0) % 2;
+let race = createRace(createRandom(seedParam >= 0 ? seedParam : 1), trackIndex);
+let mode = 'title'; // 'title' | 'race'
+let stagedScreen = null;
+let shotMode = !!shotName;
+let paints = 0;
+let titleTime = 0;
+let banner = null; // { text, born, now }
+let clockNow = 0;
 
-function announce(message) {
-  status.textContent = message;
+function announce(text) {
+  if (status) status.textContent = text;
+}
+
+function screen() {
+  if (shotMode) return stagedScreen;
+  if (mode === 'title') return SCREEN_TITLE;
+  return screenForPhase(race.state.phase);
+}
+
+function phase() {
+  if (shotMode) return race.state.phase;
+  return mode === 'title' ? 'title' : race.state.phase;
 }
 
 function startRace() {
-  race.reset();
-  screen = SCREEN_COUNTDOWN;
-  announce('Countdown: three, two, one, go.');
+  audio.unlock();
+  const seed = seedParam >= 0 ? seedParam + Math.floor(clockNow * 7) : Math.floor(Math.random() * 2147483647);
+  race = createRace(createRandom(seed), trackIndex);
+  mode = 'race';
+  banner = null;
+  announce(`Beetle Dash GP — ${TRACK_NAMES[trackIndex]} — countdown`);
 }
 
 function switchTrack(dir) {
   trackIndex = (trackIndex + dir + 2) % 2;
-  saveStored(TRACK_KEY, trackIndex);
-  race = createRace(createRandom(seed + trackIndex * 7919), trackIndex);
-  announce(`Track: ${race.state.track.name}. ${race.state.track.blurb}`);
+  race = createRace(createRandom(1), trackIndex); // fresh backdrop for the new pick
+  announce(`Beetle Dash GP — ${TRACK_NAMES[trackIndex]} selected`);
 }
 
-function handleEvents(events) {
-  if (events & EV_BEEP) audio.beep(!(events & EV_GO));
-  if (events & EV_GO) announce('Go!');
-  if (events & EV_LAP) announce(`Lap ${Math.min(race.state.player.lapsDone + 1, 3)} of 3.`);
-  if (events & EV_FINAL) announce('Final lap!');
-  if (events & EV_PICKUP) audio.blip();
-  if (events & EV_BOOST) audio.boost();
-  if (events & EV_SPIN) audio.crash();
-  if (events & EV_WALL) audio.thud();
-  if (events & EV_SPLASH) audio.splash();
-  if (events & EV_BREAK) audio.thud();
-  if (events & EV_FINISH) {
-    audio.jingle();
-    announce(`Finish! You placed ${ORDINALS[race.state.player.rank - 1]}.`);
-  }
+function bestLapKey() {
+  return `beetle-dash-gp.best.${trackIndex}`;
 }
 
-function phaseScreen(phase) {
-  if (phase === 'countdown') return SCREEN_COUNTDOWN;
-  if (phase === 'racing') return SCREEN_RACING;
-  if (phase === 'finish') return SCREEN_FINISH;
-  return SCREEN_RESULTS;
+const memBest = [0, 0]; // this visit's best lap per track (storage may be unavailable)
+
+/** The track's record lap: the better of this visit's best and any stored one. */
+function trackRecord() {
+  const seen = memBest[trackIndex];
+  const stored = readStored(bestLapKey());
+  if (seen > 0 && stored > 0) return Math.min(seen, stored);
+  return seen > 0 ? seen : stored;
 }
 
-function paintFrame() {
-  const ctx = renderer.prepare();
-  if (screen === SCREEN_TITLE) {
-    drawTitle(ctx, trackIndex, input ? input.pointer : null);
+// ---- UI keys (driving keys live in input.js)
+window.addEventListener('keydown', (e) => {
+  audio.unlock();
+  if (e.code === 'KeyM') {
+    audio.toggleMute();
+    announce(audio.muted ? 'Beetle Dash GP — muted' : 'Beetle Dash GP — sound on');
     return;
   }
-  const state = race.state;
-  const clock = state.raceTime + state.countT;
-  renderer.drawWorld(state, clock);
-  if (screen === SCREEN_COUNTDOWN) {
-    hud.draw(ctx, state, clock);
-    drawCountdown(ctx, state.countT);
-  } else if (screen === SCREEN_RACING) {
-    hud.draw(ctx, state, clock);
-  } else if (screen === SCREEN_FINISH) {
-    hud.draw(ctx, state, clock);
-    drawBanner(ctx, state);
-  } else if (screen === SCREEN_RESULTS) {
-    drawResults(ctx, state, input ? input.pointer : null);
+  if (e.code === 'Enter') {
+    if (screen() === SCREEN_TITLE || screen() === SCREEN_RESULTS) startRace();
+    return;
+  }
+  if (e.code === 'KeyR' && mode === 'race') {
+    startRace();
+    return;
+  }
+  if (e.code === 'KeyT' && mode === 'race' && race.state.phase === 'results') {
+    mode = 'title';
+    race = createRace(createRandom(1), trackIndex);
+    announce('Beetle Dash GP — title screen');
+    return;
+  }
+  if (screen() === SCREEN_TITLE && (e.code === 'ArrowLeft' || e.code === 'KeyA')) switchTrack(-1);
+  if (screen() === SCREEN_TITLE && (e.code === 'ArrowRight' || e.code === 'KeyD')) switchTrack(1);
+});
+
+// ---- shot mode: stage once, then paint the frozen frame
+if (shotMode) {
+  stagedScreen = stageShot(shotName, race);
+  announce(`Beetle Dash GP — staged screenshot scene: ${shotName}`);
+} else {
+  announce('Beetle Dash GP — title screen, press Enter to race');
+}
+
+// ---- responsive letterbox scaling
+function fit() {
+  const scale = Math.min(window.innerWidth / FIELD.width, window.innerHeight / FIELD.height);
+  canvas.style.width = `${Math.floor(FIELD.width * scale)}px`;
+  canvas.style.height = `${Math.floor(FIELD.height * scale)}px`;
+}
+window.addEventListener('resize', fit);
+fit();
+
+function drainSfx() {
+  const queue = race.state.sfx;
+  for (const ev of queue) {
+    audio.play(ev.name);
+    if (ev.name === 'lap') banner = { text: 'LAP DONE — KEEP GOING', born: clockNow, now: clockNow };
+    if (ev.name === 'finalLap') banner = { text: 'FINAL LAP!', born: clockNow, now: clockNow };
+    if (ev.name === 'shortcut') banner = { text: 'DIRT CUT FOUND!', born: clockNow, now: clockNow };
+    if (ev.name === 'turbo') banner = { text: 'MINI-TURBO!', born: clockNow, now: clockNow };
+  }
+  queue.length = 0;
+}
+
+function paintWorldAndHud() {
+  ctx.fillStyle = '#5c8f43';
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  drawWorld(ctx, race.state, clockNow);
+  if (banner) banner.now = clockNow;
+  drawHud(ctx, race.state, screen(), banner);
+  if (race.state.phase === 'results') {
+    drawResults(ctx, race.state, input.pointer);
   }
 }
 
-function runShot(name) {
-  screen = stageShot(name, race);
+function paintTitle() {
+  ctx.fillStyle = '#5c8f43';
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  drawWorld(ctx, race.state, titleTime);
+  ctx.fillStyle = 'rgba(23, 44, 16, 0.55)';
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  const rec = trackRecord();
+  drawTitle(ctx, {
+    trackName: TRACK_NAMES[trackIndex],
+    trackBlurb: TRACK_BLURBS[trackIndex],
+    trackIndex,
+    trackCount: 2,
+    bestLap: rec > 0 ? clockTime(rec) : '',
+    pointer: input.pointer,
+    time: titleTime,
+  });
+}
+
+function handleTitleClick() {
+  const click = input.takeClick();
+  if (!click) return;
+  if (hitButton(BUTTONS.start, click.x, click.y)) {
+    startRace();
+  } else if (hitButton(BUTTONS.prev, click.x, click.y)) {
+    switchTrack(-1);
+  } else if (hitButton(BUTTONS.next, click.x, click.y)) {
+    switchTrack(1);
+  }
+}
+
+function handleResultsClick() {
+  const click = input.takeClick();
+  if (!click) return;
+  if (hitButton(BUTTONS.again, click.x, click.y)) {
+    startRace();
+  } else if (hitButton(BUTTONS.title, click.x, click.y)) {
+    mode = 'title';
+    race = createRace(createRandom(1), trackIndex);
+    announce('Beetle Dash GP — title screen');
+  }
+}
+
+function updateBestLapStore() {
   const p = race.state.player;
-  renderer.snapCamera(p.x, p.y);
-  let painted = 0;
-  function paint() {
-    paintFrame();
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
+  if (p.bestLap > 0) {
+    if (!(memBest[trackIndex] > 0) || p.bestLap < memBest[trackIndex]) {
+      memBest[trackIndex] = p.bestLap;
+    }
+    const prev = readStored(bestLapKey());
+    if (!(prev > 0) || p.bestLap < prev) saveStored(bestLapKey(), p.bestLap);
   }
-  requestAnimationFrame(paint);
 }
 
-function runGame() {
-  input = createInput(canvas);
-  let accumulator = 0;
-  let last = performance.now();
+function updateEngine() {
+  const p = race.state.player;
+  const active = mode === 'race' && (race.state.phase === 'racing' || race.state.phase === 'finish');
+  audio.setEngine(Math.abs(p.s) / KART.topSpeed, active);
+}
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const frameDt = Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    accumulator += frameDt;
-    const actions = input.takeActions();
-    const click = input.takePointerClick();
-    if (actions !== 0 || click) audio.ensure();
-    if (actions & A_MUTE) announce(audio.toggleMute() ? 'Sound off.' : 'Sound on.');
+let last = 0;
+let acc = 0;
 
-    if (screen === SCREEN_TITLE) {
-      if (actions & A_LEFT) switchTrack(-1);
-      if (actions & A_RIGHT) switchTrack(1);
-      let started = (actions & A_CONFIRM) !== 0;
-      if (click) {
-        if (hitButton(BUTTONS.start, input.pointer.x, input.pointer.y)) started = true;
-        else if (hitButton(BUTTONS.prev, input.pointer.x, input.pointer.y)) switchTrack(-1);
-        else if (hitButton(BUTTONS.next, input.pointer.x, input.pointer.y)) switchTrack(1);
-      }
-      if (started) startRace();
-    } else if (screen === SCREEN_RESULTS) {
-      if ((actions & (A_RESTART | A_CONFIRM))
-        || (click && hitButton(BUTTONS.again, input.pointer.x, input.pointer.y))) startRace();
-    } else {
-      if (actions & A_RESTART) startRace();
-      while (accumulator >= STEP && screen !== SCREEN_RESULTS) {
-        const events = race.step(STEP, input.controls());
-        handleEvents(events);
-        accumulator -= STEP;
-        if (race.state.phase === 'results') {
-          screen = SCREEN_RESULTS;
-          accumulator = 0;
-          announce(`Results: you placed ${ORDINALS[race.state.player.rank - 1]}. Press R to race again.`);
-        }
-      }
-      if (screen !== SCREEN_RESULTS) screen = phaseScreen(race.state.phase);
-      if ((actions & A_ITEM) && race.state.phase === 'racing') {
-        const flags = race.usePlayerItem();
-        if (flags & I_BOOST) audio.boost();
-        else if (flags & I_THROW) audio.throw();
-        else if (flags) audio.blip();
-      }
-    }
-
-    if (screen === SCREEN_COUNTDOWN) {
-      audio.setEngine(0.22 + 0.1 * Math.sin(now * 0.012), true);
-    } else if (screen === SCREEN_RACING || screen === SCREEN_FINISH) {
-      audio.setEngine(Math.min(1, Math.abs(race.state.player.s) / KART.topSpeed), race.state.player.boost > 0);
-    } else {
-      audio.setEngine(0, false);
-    }
-
-    if (screen !== SCREEN_TITLE) {
-      const p = race.state.player;
-      renderer.moveCamera(frameDt, p.x, p.y, Math.cos(p.phi) * p.s, Math.sin(p.phi) * p.s);
-    }
-    paintFrame();
-  }
-
-  announce('Beetle Dash GP. Press Enter or click START RACE.');
+function frame(ts) {
   requestAnimationFrame(frame);
+  if (!last) {
+    last = ts;
+    return;
+  }
+  clockNow = ts / 1000;
+  const dt = Math.min((ts - last) / 1000, MAX_FRAME);
+  last = ts;
+
+  if (shotMode) {
+    paintWorldAndHud();
+    paints += 1;
+    if (paints >= 2 && window.__shotReady !== true) {
+      window.__shotReady = true;
+    }
+    return;
+  }
+
+  if (mode === 'title') {
+    titleTime += dt;
+    handleTitleClick();
+    input.takeUse();
+    paintTitle();
+    updateEngine();
+    return;
+  }
+
+  // race mode: fixed-step simulation
+  acc += dt;
+  let steps = 0;
+  while (acc >= STEP && steps < 5) {
+    const ctl = input.controls();
+    ctl.use = input.takeUse();
+    race.step(STEP, ctl);
+    acc -= STEP;
+    steps += 1;
+  }
+  if (steps === 5 && acc > STEP) acc = 0; // shed time after a long stall
+  drainSfx();
+  handleResultsClick();
+  if (race.state.phase === 'results') updateBestLapStore();
+
+  const scr = screen();
+  paintWorldAndHud();
+  if (race.state.phase === 'results') {
+    // results screen re-dims over the frozen world
+    drawResults(ctx, race.state, input.pointer);
+  }
+  updateEngine();
+  if (race.state.phase === 'results') {
+    announce(`Beetle Dash GP — results: ${race.state.standings.map((r) => r.name).join(', ')}`);
+  }
+  void scr;
 }
 
-if (shot) runShot(shot);
-else runGame();
+requestAnimationFrame(frame);
+
+window.addEventListener('blur', () => {
+  input.clear();
+  audio.setEngine(0, false);
+});
+
+// the boot probe's view into the game
+window.__beetle = {
+  screen,
+  phase,
+  race: () => race,
+  muted: () => audio.muted,
+};

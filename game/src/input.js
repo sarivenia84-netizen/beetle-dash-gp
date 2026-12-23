@@ -1,110 +1,101 @@
-// Keyboard and pointer input. Held keys become the kart controls (throttle, brake, steering,
-// drift); one-shot presses queue as bit flags and are taken once per frame, so a press between
-// two frames is neither lost nor counted twice. The pointer is reported in logical field
-// coordinates for the title and results buttons.
+// Keyboard and pointer input. Held keys become the kart controls (throttle, brake,
+// steering, drift); Space queues a one-shot item press; the pointer is reported in logical
+// field coordinates for the title and results buttons. A window blur clears every held key
+// so an alt-tab never leaves the beetles pinned.
+
 import { FIELD } from './config.js';
 
-export const A_CONFIRM = 1;
-export const A_ITEM = 2;
-export const A_MUTE = 4;
-export const A_RESTART = 8;
-export const A_LEFT = 16;
-export const A_RIGHT = 32;
-
-const UP = new Set(['ArrowUp', 'KeyW']);
-const DOWN = new Set(['ArrowDown', 'KeyS']);
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const DRIFT = new Set(['ShiftLeft', 'ShiftRight']);
+const KEY_UP = new Set(['ArrowUp', 'KeyW']);
+const KEY_DOWN = new Set(['ArrowDown', 'KeyS']);
+const KEY_LEFT = new Set(['ArrowLeft', 'KeyA']);
+const KEY_RIGHT = new Set(['ArrowRight', 'KeyD']);
+const KEY_DRIFT = new Set(['ShiftLeft', 'ShiftRight', 'KeyX']);
+const PREVENT = new Set([
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space',
+]);
 
 export function createInput(canvas) {
-  const held = { up: false, down: false, left: false, right: false, drift: false, space: false };
-  let actions = 0;
-  let click = false;
-  const pointer = { x: 0, y: 0, down: false };
-  const controls = { throttle: 0, brake: 0, steer: 0, drift: false };
+  const held = new Set();
+  let useQueued = false;
+  let useEdge = false;
+  let click = null;
+  const pointer = { x: 0, y: 0, inside: false };
 
   function toField(event) {
-    const rect = canvas.getBoundingClientRect();
+    const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: FIELD.width, height: FIELD.height };
+    const w = Math.max(1, rect.width || FIELD.width);
+    const h = Math.max(1, rect.height || FIELD.height);
     return {
-      x: (event.clientX - rect.left) / Math.max(1, rect.width) * FIELD.width,
-      y: (event.clientY - rect.top) / Math.max(1, rect.height) * FIELD.height,
+      x: ((event.clientX || 0) - (rect.left || 0)) / w * FIELD.width,
+      y: ((event.clientY || 0) - (rect.top || 0)) / h * FIELD.height,
     };
   }
 
-  window.addEventListener('keydown', (event) => {
-    if (UP.has(event.code)) held.up = true;
-    else if (DOWN.has(event.code)) held.down = true;
-    else if (LEFT.has(event.code)) { held.left = true; if (!event.repeat) actions |= A_LEFT; }
-    else if (RIGHT.has(event.code)) { held.right = true; if (!event.repeat) actions |= A_RIGHT; }
-    else if (DRIFT.has(event.code)) held.drift = true;
-    else if (event.code === 'Space') {
-      held.space = true;
-      if (!event.repeat) actions |= A_ITEM | A_CONFIRM;
-    } else if (event.code === 'Enter') {
-      if (!event.repeat) actions |= A_CONFIRM;
-    } else if (event.code === 'KeyM') {
-      if (!event.repeat) actions |= A_MUTE;
-    } else if (event.code === 'KeyR') {
-      if (!event.repeat) actions |= A_RESTART | A_CONFIRM;
-    } else return;
-    event.preventDefault();
+  window.addEventListener('keydown', (e) => {
+    held.add(e.code);
+    if (e.code === 'Space' && !e.repeat) useQueued = true;
+    if (PREVENT.has(e.code) && e.preventDefault) e.preventDefault();
   });
-  window.addEventListener('keyup', (event) => {
-    if (UP.has(event.code)) held.up = false;
-    else if (DOWN.has(event.code)) held.down = false;
-    else if (LEFT.has(event.code)) held.left = false;
-    else if (RIGHT.has(event.code)) held.right = false;
-    else if (DRIFT.has(event.code)) held.drift = false;
-    else if (event.code === 'Space') held.space = false;
+  window.addEventListener('keyup', (e) => {
+    held.delete(e.code);
   });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
   window.addEventListener('blur', () => {
-    held.up = false;
-    held.down = false;
-    held.left = false;
-    held.right = false;
-    held.drift = false;
-    held.space = false;
-    pointer.down = false;
+    held.clear();
+    useQueued = false;
   });
-  canvas.addEventListener('pointermove', (event) => {
-    const p = toField(event);
-    pointer.x = p.x;
-    pointer.y = p.y;
-  });
-  canvas.addEventListener('pointerdown', (event) => {
-    const p = toField(event);
-    pointer.x = p.x;
-    pointer.y = p.y;
-    pointer.down = true;
-    click = true;
-  });
-  window.addEventListener('pointerup', () => {
-    pointer.down = false;
-  });
+  if (canvas.addEventListener) {
+    canvas.addEventListener('pointermove', (e) => {
+      const f = toField(e);
+      pointer.x = f.x;
+      pointer.y = f.y;
+      pointer.inside = true;
+    });
+    canvas.addEventListener('pointerdown', (e) => {
+      const f = toField(e);
+      pointer.x = f.x;
+      pointer.y = f.y;
+      pointer.inside = true;
+      click = f;
+    });
+  }
 
   return {
-    /** The live kart controls, rebuilt into one reused object every frame. */
+    /** The kart controls snapshot for this frame. */
     controls() {
-      controls.throttle = held.up ? 1 : 0;
-      controls.brake = held.down ? 1 : 0;
-      controls.steer = (held.right ? 1 : 0) - (held.left ? 1 : 0);
-      controls.drift = held.drift || held.space;
-      return controls;
+      return {
+        throttle: held.has('ArrowUp') || held.has('KeyW') ? 1 : 0,
+        brake: held.has('ArrowDown') || held.has('KeyS') ? 1 : 0,
+        steer: (held.has('ArrowRight') || held.has('KeyD') ? 1 : 0)
+          - (held.has('ArrowLeft') || held.has('KeyA') ? 1 : 0),
+        drift: held.has('ShiftLeft') || held.has('ShiftRight') || held.has('KeyX'),
+      };
     },
-    /** The one-shot key presses since the last call, as A_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
+    /** True once per Space press (edge, consumed by the caller). */
+    takeUse() {
+      const out = useQueued || useEdge;
+      useQueued = false;
+      useEdge = false;
+      return out;
     },
-    /** Whether a click happened since the last call (the pointer's field position is live). */
-    takePointerClick() {
-      const taken = click;
-      click = false;
-      return taken;
+    /** The latest click in field coordinates, consumed by the caller. */
+    takeClick() {
+      const out = click;
+      click = null;
+      return out;
     },
     pointer,
+    clear() {
+      held.clear();
+      useQueued = false;
+    },
+    /** Test hook: pretend a key went down/up (used by the headless boot probe). */
+    _testKey(code, down) {
+      if (down) {
+        held.add(code);
+        if (code === 'Space') useQueued = true;
+      } else {
+        held.delete(code);
+      }
+    },
   };
 }

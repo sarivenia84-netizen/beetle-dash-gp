@@ -1,9 +1,7 @@
-// The frames around the race: the title (canvas-drawn logo, track picker, START RACE button and
-// the controls help), the 3-2-1-GO countdown numbers, the FINISH banner and the results board —
-// plus the screen names the game switches between and the button rectangles for hit tests.
-import { FIELD, PALETTE, FONT, RACE, ORDINALS, TEAMS, fmtTime } from './config.js';
-import { TRACKS, TRACK_COUNT } from './track.js';
-import { createRandom } from './random.js';
+// The frames around the race: screen names shared with the boot probes, the canvas-drawn
+// title (logo, track picker, START RACE button, controls help), the results board and the
+// little helpers the HUD borrows. Drawing only runs in a browser; the constants and text
+// helpers are import-safe for the plain-Node rule tests.
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_COUNTDOWN = 'countdown';
@@ -11,11 +9,42 @@ export const SCREEN_RACING = 'racing';
 export const SCREEN_FINISH = 'finish';
 export const SCREEN_RESULTS = 'results';
 
+/** Which screen a race phase paints. */
+export function screenForPhase(phase) {
+  if (phase === 'countdown') return SCREEN_COUNTDOWN;
+  if (phase === 'racing') return SCREEN_RACING;
+  if (phase === 'finish') return SCREEN_FINISH;
+  if (phase === 'results') return SCREEN_RESULTS;
+  return SCREEN_TITLE;
+}
+
+/** 1st, 2nd, 3rd ... for the HUD and the results board. */
+export function ordinal(rank) {
+  const last = rank % 10;
+  const teen = rank % 100 >= 11 && rank % 100 <= 13;
+  if (last === 1 && !teen) return `${rank}st`;
+  if (last === 2 && !teen) return `${rank}nd`;
+  if (last === 3 && !teen) return `${rank}rd`;
+  return `${rank}th`;
+}
+
+/** Seconds as M:SS.hh for the lap boards. */
+export function clockTime(t) {
+  if (!(t > 0)) return '--:--.--';
+  const m = Math.floor(t / 60);
+  const s = Math.floor(t - m * 60);
+  const h = Math.floor((t - m * 60 - s) * 100);
+  return `${m}:${String(s).padStart(2, '0')}.${String(h).padStart(2, '0')}`;
+}
+
+/* ------------------------------------------------------------------- buttons */
+
 export const BUTTONS = {
-  start: { x: 470, y: 480, w: 340, h: 72 },
-  prev: { x: 386, y: 366, w: 52, h: 48 },
-  next: { x: 842, y: 366, w: 52, h: 48 },
-  again: { x: 490, y: 596, w: 300, h: 62 },
+  start: { x: 486, y: 470, w: 308, h: 64 },
+  prev: { x: 400, y: 352, w: 46, h: 46 },
+  next: { x: 834, y: 352, w: 46, h: 46 },
+  again: { x: 420, y: 594, w: 240, h: 56 },
+  title: { x: 690, y: 594, w: 240, h: 56 },
 };
 
 export function hitButton(b, x, y) {
@@ -32,294 +61,231 @@ function rr(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-/** A big beetle-kart emblem, drawn in code: wheels, shell with spots, head, eyes, antennae. */
-function drawBeetleEmblem(ctx, x, y, s, tilt) {
+/* ------------------------------------------------------------------- a mascot beetle */
+
+/** The game's beetle mascot, drawn at any size centred on (x, y). */
+export function drawBeetle(ctx, x, y, size, time) {
+  const r = size / 2;
   ctx.save();
   ctx.translate(x, y);
-  ctx.rotate(tilt);
-  ctx.scale(s, s);
-  ctx.fillStyle = 'rgba(30, 50, 20, 0.25)';
-  ctx.beginPath();
-  ctx.ellipse(3, 12, 66, 34, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#2a2b28';
-  for (const [wx, wy, ww, wh] of [[30, -40, 26, 15], [30, 25, 26, 15], [-46, -44, 30, 17], [-46, 27, 30, 17]]) {
-    rr(ctx, wx, wy, ww, wh, 6);
-    ctx.fill();
+  ctx.rotate(Math.sin((time || 0) * 1.4) * 0.06);
+  // legs
+  ctx.strokeStyle = '#26262b';
+  ctx.lineWidth = Math.max(2, r * 0.09);
+  for (const side of [-1, 1]) {
+    for (let l = 0; l < 3; l += 1) {
+      const phase = (time || 0) * 6 + l * 2.1 + (side > 0 ? Math.PI : 0);
+      const swing = Math.sin(phase) * r * 0.16;
+      ctx.beginPath();
+      ctx.moveTo((l - 1) * r * 0.55, side * r * 0.42);
+      ctx.lineTo((l - 1) * r * 0.55 + swing, side * r * 0.86);
+      ctx.stroke();
+    }
   }
+  // shell
+  ctx.fillStyle = '#8f231c';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, r, r * 0.78, 0, 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = '#e0453a';
-  ctx.strokeStyle = '#a92f28';
-  ctx.lineWidth = 5;
   ctx.beginPath();
-  ctx.ellipse(-2, 0, 56, 36, 0, 0, Math.PI * 2);
+  ctx.ellipse(-r * 0.05, 0, r * 0.9, r * 0.66, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.strokeStyle = '#8f231c';
+  ctx.lineWidth = Math.max(2, r * 0.1);
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.85, 0);
+  ctx.lineTo(r * 0.55, 0);
   ctx.stroke();
-  ctx.fillStyle = '#a92f28';
-  ctx.beginPath();
-  ctx.ellipse(-14, 0, 30, 26, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#f2907f';
-  for (const [sx, sy] of [[-26, -11], [-26, 11], [-6, 0], [-40, 0]]) {
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+  for (const side of [-1, 1]) {
     ctx.beginPath();
-    ctx.arc(sx, sy, 6.4, 0, Math.PI * 2);
+    ctx.ellipse(-r * 0.3, side * r * 0.3, r * 0.16, r * 0.11, side * 0.4, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.fillStyle = '#a92f28';
+  // head + antennae
+  ctx.fillStyle = '#26262b';
   ctx.beginPath();
-  ctx.arc(50, 0, 15, 0, Math.PI * 2);
+  ctx.ellipse(r * 0.82, 0, r * 0.3, r * 0.36, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(55, -6.5, 4.6, 0, Math.PI * 2);
-  ctx.arc(55, 6.5, 4.6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#1c1c1c';
-  ctx.beginPath();
-  ctx.arc(57.5, -6.5, 2.1, 0, Math.PI * 2);
-  ctx.arc(57.5, 6.5, 2.1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#a92f28';
-  ctx.lineWidth = 3.4;
-  ctx.beginPath();
-  ctx.moveTo(56, -11);
-  ctx.quadraticCurveTo(72, -22, 84, -26);
-  ctx.moveTo(56, 11);
-  ctx.quadraticCurveTo(72, 22, 84, 26);
-  ctx.stroke();
-  ctx.fillStyle = '#a92f28';
-  ctx.beginPath();
-  ctx.arc(84, -26, 4.4, 0, Math.PI * 2);
-  ctx.arc(84, 26, 4.4, 0, Math.PI * 2);
-  ctx.fill();
+  const wag = Math.sin((time || 0) * 8) * 0.3;
+  for (const side of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(r * 1.0, side * r * 0.12);
+    ctx.quadraticCurveTo(r * 1.3, side * (r * 0.3 + wag * r * 0.3), r * 1.45, side * (r * 0.5 + wag * r * 0.4));
+    ctx.stroke();
+    ctx.fillStyle = '#ffd977';
+    ctx.beginPath();
+    ctx.arc(r * 1.45, side * (r * 0.5 + wag * r * 0.4), r * 0.09, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#26262b';
+  }
   ctx.restore();
 }
 
-function drawTitle(ctx, trackIndex, pointer) {
-  // sky, sun, clouds
-  ctx.fillStyle = PALETTE.sky;
-  ctx.fillRect(0, 0, FIELD.width, 200);
-  ctx.globalAlpha = 0.35;
-  ctx.fillStyle = PALETTE.sun;
-  ctx.beginPath();
-  ctx.arc(142, 92, 76, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.beginPath();
-  ctx.arc(142, 92, 52, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-  for (const [cx, cy, s] of [[430, 74, 1], [790, 52, 0.8], [1090, 96, 1.1]]) {
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, 44 * s, 16 * s, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx + 30 * s, cy - 10 * s, 30 * s, 14 * s, 0, 0, Math.PI * 2);
-    ctx.ellipse(cx - 30 * s, cy - 6 * s, 26 * s, 12 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // lawn with mowing stripes
-  ctx.fillStyle = PALETTE.grass;
-  ctx.fillRect(0, 200, FIELD.width, FIELD.height - 200);
-  ctx.fillStyle = PALETTE.grassStripe;
-  for (let y = 200; y < FIELD.height; y += 92) ctx.fillRect(0, y, FIELD.width, 46);
-  // hedge line where sky meets lawn
-  ctx.fillStyle = PALETTE.hedge;
-  for (let x = 0; x < FIELD.width + 40; x += 52) {
-    ctx.beginPath();
-    ctx.arc(x, 202, 26, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // scattered flowers
-  const rng = createRandom(42);
-  const colors = ['#ffffff', '#f2a3c0', '#f2c14e'];
-  for (let i = 0; i < 52; i += 1) {
-    const fx = 30 + rng() * (FIELD.width - 60);
-    const fy = 236 + rng() * (FIELD.height - 280);
-    ctx.fillStyle = colors[Math.floor(rng() * 3)];
-    ctx.beginPath();
-    ctx.arc(fx, fy, 3.4, 0, Math.PI * 2);
-    ctx.fill();
-  }
+/* ------------------------------------------------------------------- title screen */
 
-  // logo: emblem, then the name in big outlined letters, then the GP badge
-  drawBeetleEmblem(ctx, 640, 122, 1.02, -0.3);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'alphabetic';
-  ctx.font = `bold 76px ${FONT}`;
-  ctx.lineWidth = 12;
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.strokeText('BEETLE DASH', 640, 278);
-  ctx.fillStyle = PALETTE.paper;
-  ctx.fillText('BEETLE DASH', 640, 278);
-  rr(ctx, 565, 302, 150, 60, 18);
-  ctx.fillStyle = PALETTE.accent;
+function panel(ctx, x, y, w, h, r) {
+  ctx.fillStyle = 'rgba(20, 34, 16, 0.72)';
+  rr(ctx, x, y, w, h, r);
   ctx.fill();
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(253, 248, 231, 0.25)';
+  ctx.lineWidth = 2;
+  rr(ctx, x, y, w, h, r);
   ctx.stroke();
-  ctx.fillStyle = PALETTE.ink;
-  ctx.font = `bold 38px ${FONT}`;
-  ctx.fillText('G P', 640, 346);
-
-  // track picker
-  const meta = TRACKS[trackIndex];
-  for (const side of [BUTTONS.prev, BUTTONS.next]) {
-    const hover = pointer && hitButton(side, pointer.x, pointer.y);
-    rr(ctx, side.x, side.y, side.w, side.h, 12);
-    ctx.fillStyle = hover ? 'rgba(44, 62, 40, 0.95)' : 'rgba(28, 42, 25, 0.85)';
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.panelEdge;
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    ctx.fillStyle = PALETTE.paper;
-    ctx.font = `bold 28px ${FONT}`;
-    ctx.fillText(side === BUTTONS.prev ? '‹' : '›', side.x + side.w / 2, side.y + 34);
-  }
-  ctx.font = `bold 30px ${FONT}`;
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 7;
-  ctx.strokeText(meta.name, 640, 400);
-  ctx.fillStyle = PALETTE.paper;
-  ctx.fillText(meta.name, 640, 400);
-  ctx.font = `19px ${FONT}`;
-  ctx.fillStyle = 'rgba(28, 42, 25, 0.85)';
-  ctx.fillText(meta.blurb, 640, 442);
-
-  // START RACE
-  const hover = pointer && hitButton(BUTTONS.start, pointer.x, pointer.y);
-  rr(ctx, BUTTONS.start.x, BUTTONS.start.y, BUTTONS.start.w, BUTTONS.start.h, 18);
-  ctx.fillStyle = hover ? '#f7b943' : PALETTE.accent;
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 5;
-  ctx.stroke();
-  ctx.fillStyle = PALETTE.ink;
-  ctx.font = `bold 31px ${FONT}`;
-  ctx.fillText('START RACE', 640, BUTTONS.start.y + 47);
-
-  // controls help
-  ctx.font = `20px ${FONT}`;
-  ctx.fillStyle = 'rgba(28, 42, 25, 0.9)';
-  ctx.fillText('↑ / W accelerate      ↓ / S brake      ← → / A D steer', 640, 606);
-  ctx.fillText('SPACE — use item      hold SHIFT (or SPACE) while turning — drift', 640, 638);
-  ctx.font = `17px ${FONT}`;
-  ctx.fillStyle = 'rgba(28, 42, 25, 0.65)';
-  ctx.fillText('M — sound on/off      find the dirt shortcut — it is shorter, but slower', 640, 668);
 }
 
-function drawCountdown(ctx, t) {
-  if (t < 0.5) return;
-  const mark = Math.min(3, Math.floor((t - 0.5) / 1));
-  const phase = (t - 0.5) % 1;
-  const pop = 1 + 0.3 * Math.max(0, 1 - phase * 3);
-  const label = mark >= 3 ? 'GO!' : String(3 - mark);
-  const color = mark >= 3 ? '#58c24f' : mark === 0 ? '#f7f4e8' : mark === 1 ? '#f2c14e' : '#f2903a';
-  ctx.save();
-  // high on the screen, clear of the karts lined up on the grid below
-  ctx.translate(FIELD.width / 2, 150);
-  ctx.scale(pop, pop);
+function button(ctx, b, label, hot, size) {
+  ctx.fillStyle = hot ? '#ffd977' : '#f4f2e9';
+  rr(ctx, b.x, b.y, b.w, b.h, 14);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(24, 40, 20, 0.6)';
+  ctx.lineWidth = 3;
+  rr(ctx, b.x, b.y, b.w, b.h, 14);
+  ctx.stroke();
+  ctx.fillStyle = '#23400f';
+  ctx.font = `700 ${size || 24}px "Trebuchet MS", Verdana, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `bold 130px ${FONT}`;
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 14;
-  ctx.strokeText(label, 0, 0);
-  ctx.fillStyle = color;
-  ctx.fillText(label, 0, 0);
-  ctx.restore();
-  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 1);
 }
 
-function drawBanner(ctx, state) {
-  ctx.fillStyle = 'rgba(20, 30, 15, 0.45)';
-  ctx.fillRect(0, 236, FIELD.width, 156);
-  ctx.textAlign = 'center';
-  ctx.font = `bold 86px ${FONT}`;
-  ctx.lineJoin = 'round';
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 12;
-  ctx.strokeText('FINISH!', FIELD.width / 2, 322);
-  ctx.fillStyle = PALETTE.gold;
-  ctx.fillText('FINISH!', FIELD.width / 2, 322);
-  ctx.font = `28px ${FONT}`;
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 6;
-  const line = `You placed ${ORDINALS[Math.max(0, state.player.rank - 1)]}!`;
-  ctx.strokeText(line, FIELD.width / 2, 368);
-  ctx.fillStyle = PALETTE.paper;
-  ctx.fillText(line, FIELD.width / 2, 368);
-}
+/** The title screen: logo, track picker, START RACE, controls help. */
+export function drawTitle(ctx, opts) {
+  const { trackName, trackBlurb, trackIndex, trackCount, bestLap, pointer, time } = opts;
 
-const ROW_COLORS = ['#f2c14e', '#dfe4ea', '#d2915b', '#f7f4e8', '#f7f4e8', '#f7f4e8'];
-
-function drawResults(ctx, state, pointer) {
-  ctx.fillStyle = 'rgba(10, 16, 8, 0.5)';
-  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-  rr(ctx, 270, 92, 740, 580, 20);
-  ctx.fillStyle = 'rgba(24, 36, 22, 0.95)';
-  ctx.fill();
-  ctx.strokeStyle = PALETTE.panelEdge;
-  ctx.lineWidth = 4;
-  ctx.stroke();
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = PALETTE.paper;
-  ctx.font = `bold 40px ${FONT}`;
-  ctx.fillText('RACE RESULTS', 316, 150);
-  ctx.font = `18px ${FONT}`;
-  ctx.fillStyle = '#a8b89c';
-  ctx.fillText(`${state.track.name} — ${RACE.laps} laps`, 316, 178);
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#a8b89c';
-  ctx.font = `15px ${FONT}`;
-  ctx.fillText('best lap', 950, 178);
-
-  for (let i = 0; i < state.standings.length; i += 1) {
-    const s = state.standings[i];
-    const y = 212 + i * 60;
-    if (s.isPlayer) {
-      ctx.fillStyle = 'rgba(242, 160, 50, 0.14)';
-      ctx.fillRect(292, y - 24, 696, 52);
-    }
-    ctx.textAlign = 'left';
-    ctx.font = `bold 26px ${FONT}`;
-    ctx.fillStyle = ROW_COLORS[i] ?? PALETTE.paper;
-    ctx.fillText(ORDINALS[i], 316, y + 8);
-    ctx.fillStyle = TEAMS[s.team].body;
-    ctx.strokeStyle = TEAMS[s.team].dark;
-    ctx.lineWidth = 2;
-    ctx.fillRect(386, y - 10, 30, 20);
-    ctx.strokeRect(386, y - 10, 30, 20);
-    ctx.font = `24px ${FONT}`;
-    ctx.fillStyle = PALETTE.paper;
-    ctx.fillText(TEAMS[s.team].name + (s.isPlayer ? ' — you' : ''), 432, y + 8);
-    ctx.textAlign = 'right';
-    if (s.time >= 0) {
-      ctx.font = `16px ${FONT}`;
-      ctx.fillStyle = '#a8b89c';
-      ctx.fillText(fmtTime(s.best), 950, y + 8);
-      ctx.font = `bold 24px ${FONT}`;
-      ctx.fillStyle = PALETTE.paper;
-      ctx.fillText(fmtTime(s.time), 962, y + 8);
-    } else {
-      // still racing when the board froze: just a dash, no stray best lap beside it
-      ctx.font = `bold 24px ${FONT}`;
-      ctx.fillStyle = '#a8b89c';
-      ctx.fillText('—', 962, y + 8);
-    }
+  // checker strip along the top
+  for (let i = 0; i < 32; i += 1) {
+    ctx.fillStyle = i % 2 === 0 ? '#f4f2e9' : '#26262b';
+    ctx.fillRect(i * 40, 0, 40, 18);
   }
 
-  const hover = pointer && hitButton(BUTTONS.again, pointer.x, pointer.y);
-  rr(ctx, BUTTONS.again.x, BUTTONS.again.y, BUTTONS.again.w, BUTTONS.again.h, 16);
-  ctx.fillStyle = hover ? '#f7b943' : PALETTE.accent;
+  // logo
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  drawBeetle(ctx, 640, 132, 108, time);
+  ctx.font = '700 96px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = 'rgba(20, 34, 16, 0.85)';
+  ctx.fillText('BEETLE DASH', 646, 268);
+  ctx.fillStyle = '#fdf8e7';
+  ctx.fillText('BEETLE DASH', 640, 262);
+  // GP badge
+  ctx.fillStyle = '#ffd977';
+  ctx.beginPath();
+  ctx.arc(936, 236, 46, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = PALETTE.panelEdge;
+  ctx.strokeStyle = '#23400f';
   ctx.lineWidth = 4;
   ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = PALETTE.ink;
-  ctx.font = `bold 26px ${FONT}`;
-  ctx.fillText('RESTART — R', FIELD.width / 2, BUTTONS.again.y + 41);
+  ctx.fillStyle = '#23400f';
+  ctx.font = '700 44px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillText('GP', 936, 252);
+  ctx.font = '600 20px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = '#fdf8e7';
+  ctx.fillText('a sunny garden circuit · six beetle karts · three laps', 640, 306);
+
+  // track picker
+  panel(ctx, 330, 340, 620, 116, 18);
+  ctx.font = '700 34px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = '#fdf8e7';
+  ctx.fillText(trackName, 640, 386);
+  if (bestLap) {
+    // a second small line under the name: this track's record lap, when one exists
+    ctx.font = '600 14px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillStyle = '#ffd977';
+    ctx.fillText(`track record  ${bestLap}`, 640, 407);
+  }
+  ctx.font = '600 16px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = '#dce8c2';
+  ctx.fillText(trackBlurb, 640, 429);
+  ctx.fillStyle = '#ffd977';
+  ctx.fillText(`${trackIndex + 1} of ${trackCount} · press ◄ ► to swap`, 640, 448);
+  const hotPrev = pointer && hitButton(BUTTONS.prev, pointer.x, pointer.y);
+  const hotNext = pointer && hitButton(BUTTONS.next, pointer.x, pointer.y);
+  button(ctx, BUTTONS.prev, '◄', hotPrev, 22);
+  button(ctx, BUTTONS.next, '►', hotNext, 22);
+
+  // start button
+  const hotStart = pointer && hitButton(BUTTONS.start, pointer.x, pointer.y);
+  button(ctx, BUTTONS.start, 'START RACE', hotStart, 28);
+
+  // controls help
+  panel(ctx, 210, 560, 860, 118, 16);
+  ctx.font = '600 17px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = '#fdf8e7';
+  ctx.fillText('ARROWS or WASD  steer · accelerate · brake          SPACE  use item', 640, 594);
+  ctx.fillText('SHIFT (hold while turning)  drift for a mini-turbo          M  mute          R  restart', 640, 626);
+  ctx.fillStyle = '#dce8c2';
+  ctx.font = '600 15px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillText('psst — somewhere out on the lawn there is a dirt cut that skips the east inlet. try hugging the inside edge.', 640, 660);
 }
 
-export { drawTitle, drawCountdown, drawBanner, drawResults };
+/** The results board over a dimmed world. */
+export function drawResults(ctx, state, pointer) {
+  ctx.fillStyle = 'rgba(16, 28, 12, 0.66)';
+  ctx.fillRect(0, 0, 1280, 720);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const win = state.player.rank === 1;
+  ctx.font = '700 64px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = 'rgba(20, 34, 16, 0.85)';
+  ctx.fillText(win ? 'VICTORY LAP!' : 'RACE COMPLETE', 644, 116);
+  ctx.fillStyle = win ? '#ffd977' : '#fdf8e7';
+  ctx.fillText(win ? 'VICTORY LAP!' : 'RACE COMPLETE', 640, 112);
+  if (win) drawBeetle(ctx, 640, 168, 64, state.raceTime);
+
+  const boardX = 420;
+  const boardY = win ? 208 : 178;
+  const rowH = 44;
+  ctx.fillStyle = 'rgba(20, 34, 16, 0.8)';
+  rr(ctx, boardX, boardY, 440, rowH * 6 + 56, 18);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(253, 248, 231, 0.25)';
+  ctx.lineWidth = 2;
+  rr(ctx, boardX, boardY, 440, rowH * 6 + 56, 18);
+  ctx.stroke();
+
+  ctx.textBaseline = 'middle';
+  ctx.font = '600 15px "Trebuchet MS", Verdana, sans-serif';
+  ctx.fillStyle = '#dce8c2';
+  ctx.textAlign = 'left';
+  ctx.fillText('FINISH ORDER', boardX + 24, boardY + 26);
+  ctx.textAlign = 'right';
+  ctx.fillText('TIME', boardX + 416, boardY + 26);
+
+  for (let i = 0; i < state.standings.length; i += 1) {
+    const row = state.standings[i];
+    const y = boardY + 52 + i * rowH;
+    if (row.isPlayer) {
+      ctx.fillStyle = 'rgba(255, 217, 119, 0.22)';
+      rr(ctx, boardX + 10, y - 16, 420, rowH - 4, 10);
+      ctx.fill();
+    }
+    ctx.textAlign = 'left';
+    ctx.font = '700 20px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillStyle = row.isPlayer ? '#ffd977' : '#fdf8e7';
+    ctx.fillText(`${ordinal(row.rank)}`, boardX + 26, y + 4);
+    ctx.fillStyle = row.color;
+    ctx.beginPath();
+    ctx.arc(boardX + 96, y + 3, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(20, 34, 16, 0.7)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = row.isPlayer ? '#ffd977' : '#fdf8e7';
+    ctx.font = '600 19px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillText(row.name, boardX + 118, y + 4);
+    ctx.textAlign = 'right';
+    ctx.font = '600 19px "Trebuchet MS", Verdana, sans-serif';
+    ctx.fillStyle = row.time > 0 ? '#fdf8e7' : 'rgba(220, 232, 194, 0.55)';
+    ctx.fillText(row.time > 0 ? clockTime(row.time) : 'racing…', boardX + 416, y + 4);
+  }
+
+  ctx.textBaseline = 'middle';
+  const hotAgain = pointer && hitButton(BUTTONS.again, pointer.x, pointer.y);
+  const hotTitle = pointer && hitButton(BUTTONS.title, pointer.x, pointer.y);
+  button(ctx, BUTTONS.again, 'RACE AGAIN  (R)', hotAgain, 20);
+  button(ctx, BUTTONS.title, 'TITLE  (T)', hotTitle, 20);
+  ctx.textBaseline = 'alphabetic';
+}

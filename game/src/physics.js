@@ -1,222 +1,207 @@
-// Kart motion: acceleration and braking, steering scaled to speed, drifting with a chargeable
-// mini-turbo, surface grip (road, grass, the dirt shortcut), spin-outs that turn the kart exactly
-// once, kart-against-kart pushes and the garden's hedge boundary. Pure simulation: numbers in,
-// numbers out, nothing allocated after the grid is set.
-import { KART, WORLD, GRID, TRACK } from './config.js';
+// Kart physics: acceleration, surfaces, steering, drifting with mini-turbos, spin-outs and
+// kart-against-kart shoving. Everything here is deterministic and canvas-free — the rule
+// tests drive it directly in plain Node.
+
+import { KART, TRACK } from './config.js';
 import { nearestSample, arcNear, angDiff } from './track.js';
 
-export const SURFACE_ROAD = 0;
-export const SURFACE_GRASS = 1;
-export const SURFACE_DIRT = 2;
+const TAU = Math.PI * 2;
 
-export function createKart(teamIndex, isPlayer) {
-  const team = teamIndex; // TEAMS lookup stays with the renderer; the sim only needs the index
+export const SURFACE_ROAD = 0;
+export const SURFACE_DIRT = 1;
+export const SURFACE_GRASS = 2;
+
+const STEER_FULL_SPEED = 260; // speed at which steering reaches full lock
+
+/** A beetle kart, fresh out of the paddock. */
+export function createKart(i, isPlayer) {
   return {
-    index: teamIndex,
-    team,
-    isPlayer,
-    x: 0, y: 0, heading: 0, phi: 0, s: 0,
-    drift: false, driftDir: 1, driftCharge: 0, hop: 0,
-    boost: 0,
-    spin: 0, spinDir: 1, immunity: 0,
-    item: -1, itemCd: 0, wallHitCd: 0,
-    pathId: 0, iM: -1, iS: 0, arcM: 0, arcS: 0, dist2: 0, roadW: TRACK_HALF,
+    id: i,
+    isPlayer: !!isPlayer,
+    x: 0, y: 0,
+    heading: 0, // where the nose points
+    phi: 0, // where the velocity actually goes (they diverge in a drift)
+    s: 0, // signed speed along phi
+    iM: 0, // nearest-sample hint on the current path
+    arcM: 0, prevArcM: 0, // arc along the road (prev = last step's)
+    arcS: 0, prevArcS: 0, // arc along the dirt cut
+    pathId: 0, // 0 = road, 1 = dirt cut
     surface: SURFACE_ROAD,
-    lapBase: 0, total: 0, prevArcM: 0,
-    nextCp: 0, lapsDone: 0, lapStart: 0, lastLap: -1, bestLap: -1,
-    finished: false, finishTime: -1, rank: teamIndex + 1,
-    skill: 1, aiSpeedMult: 1, holdT: 0, useTimer: 2, revT: 0, stuckT: 0,
-    planShortcut: false, planLap: -1,
-    ctl: { throttle: 0, brake: 0, steer: 0, drift: false, wantItem: false },
+    nearDist2: 0,
+    drift: false, driftDir: 1, driftCharge: 0,
+    boost: 0,
+    boostPow: 0, // how strong the granted boost burns (drives the flame's size — visual only)
+    spin: 0, spinDir: 1, immunity: 0,
+    wallHitCd: 0,
+    item: -1, itemCd: 0,
+    holdT: 0, lastItem: -2, // the autopilot's item-hold timing (drawn from the race RNG)
+    nextCp: 0, lapsDone: 0, lapBase: 0,
+    lapStart: 0, lapTimes: [], bestLap: 0,
+    finishTime: 0, finished: false,
+    rank: i + 1, total: 0,
+    pace: 1, // AI pace factor (1 for humans)
+    dist: 0, // odometer, for leg animation
+    name: '', color: '', dark: '',
   };
 }
 
-const TRACK_HALF = 76;
-
-function approachAngle(cur, target, maxDelta) {
-  const d = angDiff(cur, target);
-  const step = Math.max(-maxDelta, Math.min(maxDelta, d));
-  return cur + step;
-}
-
-/** Place every kart on its starting-grid slot (rivals at the front, the player's kart last). */
+/** Line the field up on the starting grid: two columns of three, just behind the line. */
 export function gridKarts(karts, track) {
-  for (let i = 0; i < karts.length; i += 1) {
-    const kart = karts[i];
-    const slot = kart.isPlayer ? 5 : i - 1;
-    const g = track.grid[slot];
-    kart.x = g.x;
-    kart.y = g.y;
-    kart.heading = g.heading;
-    kart.phi = g.heading;
-    kart.s = 0;
-    kart.drift = false;
-    kart.driftCharge = 0;
-    kart.hop = 0;
-    kart.boost = 0;
-    kart.spin = 0;
-    kart.immunity = 0;
-    kart.item = -1;
-    kart.itemCd = 0;
-    kart.wallHitCd = 0;
-    kart.pathId = 0;
-    kart.iM = nearestSample(track, 0, kart.x, kart.y, -1, 0);
-    kart.iS = 0;
-    kart.arcM = track.length - GRID.back - (slot >> 1) * GRID.rowGap;
-    kart.arcS = 0;
-    kart.dist2 = 0;
-    kart.surface = SURFACE_ROAD;
-    kart.lapBase = 0;
-    kart.prevArcM = kart.arcM;
-    kart.total = kart.arcM;
-    kart.nextCp = 0;
-    kart.lapsDone = 0;
-    kart.lapStart = 0;
-    kart.lastLap = -1;
-    kart.bestLap = -1;
-    kart.finished = false;
-    kart.finishTime = -1;
-    kart.rank = slot + 1;
-    kart.aiSpeedMult = 1;
-    kart.stuckT = 0;
-    kart.planShortcut = false;
-    kart.planLap = -1;
+  for (let i = 0; i < karts.length && i < track.grid.length; i += 1) {
+    const k = karts[i];
+    const slot = track.grid[i];
+    k.x = slot.x;
+    k.y = slot.y;
+    k.heading = slot.heading;
+    k.phi = slot.heading;
+    k.s = 0;
+    k.pathId = 0;
+    k.iM = nearestSample(track, 0, k.x, k.y, -1, 0);
+    k.arcM = k.iM * TRACK.spacing;
+    k.prevArcM = k.arcM;
+    k.surface = SURFACE_ROAD;
   }
 }
 
-function surfaceAt(track, kart) {
-  if (kart.pathId === 1) {
-    const near = arcNear(track, 1, kart.iS, kart.x, kart.y);
-    kart.arcS = near.arc;
-    kart.dist2 = near.dist2;
-    return near.dist2 <= (TRACK.shortcutHalf + 6) * (TRACK.shortcutHalf + 6)
-      ? SURFACE_DIRT : SURFACE_GRASS;
-  }
-  return kart.dist2 <= (kart.roadW + 6) * (kart.roadW + 6) ? SURFACE_ROAD : SURFACE_GRASS;
+/** One rotation, brief loss of control, then a grace period. Returns false if the kart is
+ * already spinning or still shaking off the last one. */
+export function spinKart(kart, dir) {
+  if (kart.spin > 0 || kart.immunity > 0) return false;
+  kart.spin = KART.spinTime;
+  kart.spinDir = dir >= 0 ? 1 : -1;
+  kart.immunity = KART.spinTime + KART.spinGrace;
+  kart.drift = false;
+  kart.driftCharge = 0;
+  kart.boost = 0;
+  kart.boostPow = 0;
+  return true;
 }
 
-/**
- * One fixed step of motion for one kart. `ctl` is {throttle, brake, steer, drift}; while spinning
- * the kart ignores it. Path, arc and surface are refreshed at the end, ready for the next step.
- */
-export function stepKart(kart, dt, ctl, track) {
-  const spinning = kart.spin > 0;
-  const steer = spinning ? 0 : Math.max(-1, Math.min(1, ctl.steer));
+/** Which surface a point sits on: road, the dirt cut, or the lawn. */
+export function surfaceAt(track, pathId, x, y, nearDist2) {
+  if (pathId === 0) {
+    if (nearDist2 <= TRACK.halfWidth * TRACK.halfWidth) return SURFACE_ROAD;
+    const j = nearestSample(track, 1, x, y, -1, 0);
+    const q = track.short.pts[j];
+    const dx = x - q.x;
+    const dy = y - q.y;
+    if (dx * dx + dy * dy <= TRACK.shortcutHalf * TRACK.shortcutHalf) return SURFACE_DIRT;
+    return SURFACE_GRASS;
+  }
+  if (nearDist2 <= TRACK.shortcutHalf * TRACK.shortcutHalf) return SURFACE_DIRT;
+  const j = nearestSample(track, 0, x, y, -1, 0);
+  const q = track.pts[j];
+  const dx = x - q.x;
+  const dy = y - q.y;
+  if (dx * dx + dy * dy <= TRACK.halfWidth * TRACK.halfWidth) return SURFACE_ROAD;
+  return SURFACE_GRASS;
+}
 
-  // Drift: start it with the drift key held while turning at speed; release it to bank the charge.
-  if (!spinning) {
-    if (!kart.drift && ctl.drift && kart.s > KART.driftMinSpeed && Math.abs(steer) > 0.25) {
+/** Advance one kart by dt under the given input {throttle, brake, steer, drift}.
+ * Returns { turbo } when a mini-turbo fired on a drift release this step. */
+export function stepKart(kart, dt, input, track) {
+  const ctl = input || { throttle: 0, brake: 0, steer: 0, drift: false };
+  let turbo = false;
+
+  kart.immunity = Math.max(0, kart.immunity - dt);
+  kart.wallHitCd = Math.max(0, kart.wallHitCd - dt);
+  kart.itemCd = Math.max(0, kart.itemCd - dt);
+  kart.boost = Math.max(0, kart.boost - dt);
+  if (kart.boost <= 0) kart.boostPow = 0;
+
+  if (kart.spin > 0) {
+    // out of control: one full rotation, sliding to a crawl
+    kart.spin = Math.max(0, kart.spin - dt);
+    kart.heading += kart.spinDir * (TAU / KART.spinTime) * dt;
+    kart.s = Math.max(0, kart.s - 380 * dt);
+  } else {
+    // ---- drifting: hold the drift key in a turn, charge builds, release fires a turbo
+    const wantDrift = !!ctl.drift && Math.abs(ctl.steer) > 0.2 && kart.s > KART.driftMinSpeed;
+    if (wantDrift && !kart.drift) {
       kart.drift = true;
-      kart.driftDir = steer > 0 ? 1 : -1;
+      kart.driftDir = ctl.steer >= 0 ? 1 : -1;
+    } else if (!wantDrift && kart.drift) {
+      if (kart.driftCharge >= KART.turbo1) {
+        const full = kart.driftCharge >= KART.turbo2;
+        kart.boost = Math.max(kart.boost, full ? KART.boostT2 : KART.boostT1);
+        kart.boostPow = full ? 1 : 0.5; // flame strength only — the boost timer is unchanged
+        turbo = true;
+      }
+      kart.drift = false;
       kart.driftCharge = 0;
-      kart.hop = 0.16;
     }
     if (kart.drift) {
-      const counter = steer !== 0 && (steer > 0 ? 1 : -1) !== kart.driftDir && Math.abs(steer) > 0.9;
-      if (!ctl.drift || kart.s < KART.driftAbort || counter) {
-        if (kart.driftCharge >= KART.boostTiers[0] && kart.s >= KART.driftAbort) {
-          const tier = kart.driftCharge >= KART.boostTiers[1] ? 2 : 1;
-          kart.boost = Math.max(kart.boost, KART.boostTimes[tier]);
-        }
+      if (kart.s < KART.driftMinSpeed) {
         kart.drift = false;
         kart.driftCharge = 0;
       } else {
-        kart.driftCharge = Math.min(1, kart.driftCharge + dt * (0.6 + 0.4 * Math.abs(steer)));
+        kart.driftCharge += dt * (KART.chargeRate + KART.chargeSteer * Math.abs(ctl.steer));
       }
     }
+
+    // ---- surface and speed
+    const sf = kart.surface === SURFACE_GRASS ? KART.grassSpeed
+      : kart.surface === SURFACE_DIRT ? KART.dirtSpeed : 1;
+    let target = KART.topSpeed * (kart.pace || 1) * sf;
+    let accel = KART.accel;
+    if (kart.boost > 0) {
+      target = KART.topSpeed * KART.boostSpeed * (kart.pace || 1);
+      accel = KART.boostAccel;
+    }
+    if (ctl.throttle > 0) {
+      if (kart.s > target) {
+        const over = kart.surface === SURFACE_GRASS ? KART.grassDecel
+          : kart.surface === SURFACE_DIRT ? KART.dirtDecel : KART.coastDecel * 1.4;
+        kart.s = Math.max(target, kart.s - over * dt);
+      } else {
+        kart.s = Math.min(target, kart.s + accel * dt);
+      }
+    } else if (ctl.brake > 0) {
+      kart.s = Math.max(-KART.reverseSpeed, kart.s - KART.brakeDecel * dt);
+    } else {
+      kart.s = kart.s > 0
+        ? Math.max(0, kart.s - KART.coastDecel * dt)
+        : Math.min(0, kart.s + KART.coastDecel * dt);
+    }
+
+    // ---- steering, scaled to speed; the tail slides while drifting
+    const lock = Math.min(1, Math.abs(kart.s) / STEER_FULL_SPEED);
+    const dirSign = kart.s < 0 ? -1 : 1;
+    let turn;
+    if (kart.drift) {
+      turn = KART.turnRate * KART.driftTurn * kart.driftDir * (0.55 + 0.45 * Math.abs(ctl.steer));
+    } else {
+      turn = KART.turnRate * ctl.steer;
+    }
+    kart.heading += turn * lock * dirSign * dt;
+    const grip = kart.drift ? KART.driftGrip : KART.grip;
+    kart.phi += angDiff(kart.phi, kart.heading) * Math.min(1, grip * dt);
   }
 
-  // Steering, scaled to speed: nothing at rest, full lock by steerFull, a shade steadier flat out.
-  const speed = Math.abs(kart.s);
-  const agility = Math.min(1, speed / KART.steerFull) * (1.08 - 0.32 * Math.min(1, speed / KART.topSpeed));
-  const rate = kart.drift
-    ? (kart.driftDir * 0.85 + steer * 0.45) * KART.steerMax * KART.driftSteer * Math.max(agility, 0.55)
-    : steer * KART.steerMax * agility;
-  kart.heading += rate * dt;
-
-  // Longitudinal: surface caps the top speed, a boost lifts it again.
-  if (kart.boost > 0) kart.boost = Math.max(0, kart.boost - dt);
-  const boosting = kart.boost > 0;
-  const surfMult = kart.surface === SURFACE_ROAD ? 1
-    : kart.surface === SURFACE_DIRT ? KART.dirtSpeed : KART.grassSpeed;
-  let top = KART.topSpeed * surfMult * kart.aiSpeedMult;
-  if (boosting) top = Math.max(top, KART.topSpeed * KART.boostMult * surfMult);
-  if (spinning) {
-    kart.s = Math.max(60, kart.s - KART.drag * 2.2 * dt);
-  } else if (ctl.brake > 0) {
-    kart.s = Math.max(-KART.reverseSpeed, kart.s - KART.brake * dt);
-  } else if (ctl.throttle > 0) {
-    kart.s += KART.accel * (boosting ? 1.7 : 1) * dt;
-    if (kart.s > top) kart.s = Math.max(top, kart.s - 320 * dt);
-  } else {
-    const drop = KART.drag * (kart.surface === SURFACE_GRASS ? 1.8 : 1) * dt;
-    kart.s = kart.s > 0 ? Math.max(0, kart.s - drop) : Math.min(0, kart.s + drop);
-  }
-
-  // The velocity direction chases the nose; while drifting it lags behind, and the tail slides.
-  if (!spinning) {
-    kart.phi = approachAngle(kart.phi, kart.heading, (kart.drift ? KART.driftGrip : KART.grip) * dt);
-  }
-  if (kart.hop > 0) kart.hop -= dt;
-  if (kart.spin > 0) kart.spin = Math.max(0, kart.spin - dt);
-  if (kart.immunity > 0) kart.immunity -= dt;
-  if (kart.itemCd > 0) kart.itemCd -= dt;
-  if (kart.wallHitCd > 0) kart.wallHitCd -= dt;
-
+  // ---- integrate
   kart.x += Math.cos(kart.phi) * kart.s * dt;
   kart.y += Math.sin(kart.phi) * kart.s * dt;
+  kart.dist += Math.abs(kart.s) * dt;
 
-  // The hedge around the garden: clamp and lose the velocity that pushed into it.
-  const m = WORLD.inset + KART.radius + 10;
-  let vx = Math.cos(kart.phi) * kart.s;
-  let vy = Math.sin(kart.phi) * kart.s;
-  let edge = false;
-  if (kart.x < m) { kart.x = m; if (vx < 0) { vx = 0; edge = true; } }
-  if (kart.x > WORLD.width - m) { kart.x = WORLD.width - m; if (vx > 0) { vx = 0; edge = true; } }
-  if (kart.y < m) { kart.y = m; if (vy < 0) { vy = 0; edge = true; } }
-  if (kart.y > WORLD.height - m) { kart.y = WORLD.height - m; if (vy > 0) { vy = 0; edge = true; } }
-  if (edge) {
-    kart.s = Math.hypot(vx, vy);
-    if (kart.s > 4) kart.phi = Math.atan2(vy, vx);
-  }
-
-  // Where on the track is this kart? Track the nearest road sample (and the dirt when it is near).
-  kart.iM = nearestSample(track, 0, kart.x, kart.y, kart.iM, 30);
-  let nearM = arcNear(track, 0, kart.iM, kart.x, kart.y);
-  if (nearM.dist2 > 40000) { // a stale hint after a big push: look properly
-    kart.iM = nearestSample(track, 0, kart.x, kart.y, -1, 0);
-    nearM = arcNear(track, 0, kart.iM, kart.x, kart.y);
-  }
-  kart.arcM = nearM.arc;
-  let distM2 = nearM.dist2;
-  let distS2 = Infinity;
-  if (kart.x > track.short.bbox.minX && kart.x < track.short.bbox.maxX
-    && kart.y > track.short.bbox.minY && kart.y < track.short.bbox.maxY) {
-    kart.iS = nearestSample(track, 1, kart.x, kart.y, kart.iS, 30);
-    let nearS = arcNear(track, 1, kart.iS, kart.x, kart.y);
-    if (nearS.dist2 > 62500) { // a stale hint after teleporting in: look properly
-      kart.iS = nearestSample(track, 1, kart.x, kart.y, -1, 0);
-      nearS = arcNear(track, 1, kart.iS, kart.x, kart.y);
-    }
-    kart.arcS = nearS.arc;
-    distS2 = nearS.dist2;
-  }
-
-  // Road or dirt, with a little hysteresis so karts do not flicker between the two at a junction.
+  // ---- track the path
+  kart.iM = nearestSample(track, kart.pathId, kart.x, kart.y, kart.iM, 30);
+  const near = arcNear(track, kart.pathId, kart.iM, kart.x, kart.y);
+  kart.nearDist2 = near.dist2;
   if (kart.pathId === 0) {
-    if (distS2 < distM2 - 120) kart.pathId = 1;
-  } else if (distM2 < distS2 - 120) {
-    kart.pathId = 0;
+    kart.prevArcM = kart.arcM;
+    kart.arcM = near.arc;
+  } else {
+    kart.prevArcS = kart.arcS;
+    kart.arcS = near.arc;
   }
-  kart.roadW = nearM.w;
-  kart.dist2 = kart.pathId === 0 ? distM2 : distS2;
-  kart.surface = surfaceAt(track, kart);
-  kart.total = kart.lapBase * track.length + (kart.pathId === 0 ? kart.arcM : track.short.fromArc + kart.arcS);
+  kart.surface = surfaceAt(track, kart.pathId, kart.x, kart.y, near.dist2);
+
+  return { turbo };
 }
 
-/** Push overlapping karts apart and swap a little of their approach speed along the bump line. */
+/** Push overlapping karts apart and dampen the bump a touch. */
 export function collideKarts(karts) {
-  const min = KART.radius * 2;
+  const minD = KART.radius * 2;
   for (let i = 0; i < karts.length; i += 1) {
     for (let j = i + 1; j < karts.length; j += 1) {
       const a = karts[i];
@@ -224,38 +209,17 @@ export function collideKarts(karts) {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const d2 = dx * dx + dy * dy;
-      if (d2 >= min * min || d2 === 0) continue;
+      if (d2 >= minD * minD || d2 === 0) continue;
       const d = Math.sqrt(d2);
       const nx = dx / d;
       const ny = dy / d;
-      const push = (min - d) / 2;
+      const push = (minD - d) / 2 + 0.5;
       a.x -= nx * push;
       a.y -= ny * push;
       b.x += nx * push;
       b.y += ny * push;
-      const vax = Math.cos(a.phi) * a.s;
-      const vay = Math.sin(a.phi) * a.s;
-      const vbx = Math.cos(b.phi) * b.s;
-      const vby = Math.sin(b.phi) * b.s;
-      const closing = (vax - vbx) * nx + (vay - vby) * ny;
-      if (closing > 0) {
-        const imp = closing * 0.6;
-        a.s = Math.hypot(vax - nx * imp, vay - ny * imp);
-        a.phi = a.s > 4 ? Math.atan2(vay - ny * imp, vax - nx * imp) : a.phi;
-        b.s = Math.hypot(vbx + nx * imp, vby + ny * imp);
-        b.phi = b.s > 4 ? Math.atan2(vby + ny * imp, vbx + nx * imp) : b.phi;
-      }
+      a.s *= 0.985;
+      b.s *= 0.985;
     }
   }
-}
-
-/** A spin-out: exactly one full rotation, controls dead until it ends, then a grace period. */
-export function spinKart(kart, dir) {
-  if (kart.spin > 0 || kart.immunity > 0) return false;
-  kart.spin = KART.spinTime;
-  kart.spinDir = dir >= 0 ? 1 : -1;
-  kart.immunity = KART.spinTime + KART.spinRecover;
-  kart.drift = false;
-  kart.driftCharge = 0;
-  return true;
 }

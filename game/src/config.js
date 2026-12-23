@@ -1,139 +1,104 @@
-// Every tuning number, colour and name in one place. The game renders a fixed 1280x720 logical
-// view (scaled to the window) onto a larger garden world the camera travels through, so no rule
-// below depends on the screen size.
+// Beetle Dash GP — every tunable number the garden runs on, in one place.
+// Units are pixels and seconds: a kart pixel is roughly a beetle-centimetre.
 
-export const FIELD = { width: 1280, height: 720 };
-export const WORLD = { width: 3600, height: 2400, inset: 64 };
-
-/** The simulation's fixed step, in seconds: 60 updates a second whatever the display's rate. */
+/** Fixed simulation step. The whole race (physics, AI, items) advances only in these. */
 export const STEP = 1 / 60;
 
-export const RACE = { laps: 3, karts: 6, countdown: 3.5, goHold: 0.8, banner: 3.6 };
+/** The picture the game is composed for: renderer and screenshot frames agree on this. */
+export const FIELD = { width: 1280, height: 720 };
+
+/** The garden itself. The camera may lean CAM_PAD px past the world edge so the track can
+ * sit close to the border without the player ever losing sight of their own kart. */
+export const WORLD = { width: 3200, height: 3000 };
+export const CAM_PAD = 90;
+
+export const RACE = {
+  karts: 6,
+  laps: 3,
+  countdown: 3.5, // the 3-2-1-GO beat; countT runs up to this
+  banner: 1.5, // how long the FINISH banner holds before the results board
+};
+
+export const TRACK = {
+  halfWidth: 80, // road is 160px wide, curbs included
+  shortcutHalf: 46, // the dirt cut is narrower than the road
+  spacing: 10, // distance between centreline samples
+  checkpointCount: 4,
+};
 
 export const KART = {
-  radius: 20,
-  topSpeed: 640, // px/s on the road
-  grassSpeed: 0.45, // fraction of top speed on grass
-  dirtSpeed: 0.62, // fraction on the dirt shortcut
+  topSpeed: 620,
   accel: 560,
-  brake: 980,
-  drag: 230, // coasting deceleration
-  reverseSpeed: 150,
-  steerMax: 2.7, // rad/s at full lock
-  steerFull: 180, // speed at which steering reaches full lock
-  grip: 9.5, // how fast the velocity direction follows the nose, per second
-  driftGrip: 3.4, // ... while drifting: the tail slides
-  driftSteer: 1.35, // steering multiplier while drifting
-  driftMinSpeed: 300,
-  driftAbort: 240, // drifting ends below this speed without a boost
-  boostMult: 1.34,
-  boostTiers: [0.4, 0.75], // charge thresholds: a nudge, then a proper mini-turbo
-  boostTimes: [0, 0.7, 1.2],
-  itemBoostTime: 1.7,
-  spinTime: 1.05, // exactly one full rotation
-  spinRecover: 1.5, // spin immunity after a spin ends
+  brakeDecel: 1100,
+  coastDecel: 260,
+  reverseSpeed: 140,
+  turnRate: 2.75, // rad/s at full lock, scaled up to full by speed
+  grip: 9.5, // how fast the velocity heading chases the nose, per second
+  driftGrip: 3.4, // ...while drifting: the tail slides
+  driftTurn: 1.35, // sharper facing turn while drifting
+  driftMinSpeed: 170, // drift cancels below this speed
+  chargeRate: 0.62, // mini-turbo charge per second while drifting
+  chargeSteer: 0.45, // extra charge for holding full lock
+  turbo1: 0.7, // charge tier 1
+  turbo2: 1.5, // charge tier 2: longer boost
+  boostT1: 0.85,
+  boostT2: 1.4,
+  boostSpeed: 1.22, // top speed multiplier while boosting
+  boostAccel: 720,
+  grassSpeed: 0.42, // top speed fraction on the lawn
+  grassDecel: 900,
+  dirtSpeed: 0.62, // top speed fraction on the dirt cut
+  dirtDecel: 420,
+  radius: 16,
+  spinTime: 1.0, // exactly one full rotation
+  spinGrace: 0.8, // immunity that outlives the spin a little
+  bumpSfx: 130, // closing speed that earns a bump sound
 };
 
-/** Where the karts wait on the starting grid, behind the line: back row last. */
-export const GRID = { back: 50, rowGap: 58, colGap: 42 };
+/** Items. DROP chases, LEAF trips, HONEY pushes, WALL blocks. */
+export const ITEM = { DROP: 0, LEAF: 1, HONEY: 2, WALL: 3 };
 
-export const ITEM = { LEAF: 0, DROP: 1, HONEY: 2, WALL: 3 };
-export const ITEM_NAMES = ['Leaf Pile', 'Water Droplet', 'Honey Drop', 'Stone Wall'];
+export const ITEM_INFO = [
+  { name: 'Water Droplet', hint: 'fly it forward' },
+  { name: 'Leaf Pile', hint: 'drop it behind' },
+  { name: 'Honey Drop', hint: 'glug for speed' },
+  { name: 'Stone Wall', hint: 'pile it behind' },
+];
 
-/** Item boxes: pickup radius, respawn delay, row positions along the lap, and lane offsets across
- * the road (fractions of the usable half width) — spread wide so a row's three boxes never pile up. */
-export const BOX = { radius: 24, respawn: 3, rows: [0.12, 0.37, 0.6, 0.87], lanes: [-0.95, 0, 0.95] };
-
-/** Item odds by race position, 1st first (leaf pile, droplet, honey, wall): the back of the
- * race gets the chase items, the front gets the defensive ones. Each row sums to 1. */
+/** Roll weights per rank (rows: 1st..6th, columns: DROP, LEAF, HONEY, WALL).
+ * The leader never rolls the chase droplet; the last beetle is loaded with them. */
 export const ITEM_ODDS = [
-  [0.45, 0.0, 0.2, 0.35],
-  [0.35, 0.12, 0.25, 0.28],
-  [0.22, 0.3, 0.3, 0.18],
-  [0.14, 0.42, 0.32, 0.12],
-  [0.08, 0.5, 0.34, 0.08],
-  [0.05, 0.55, 0.35, 0.05],
+  [0.0, 0.3, 0.55, 0.15],
+  [0.05, 0.25, 0.5, 0.2],
+  [0.15, 0.25, 0.4, 0.2],
+  [0.3, 0.25, 0.3, 0.15],
+  [0.45, 0.2, 0.25, 0.1],
+  [0.65, 0.15, 0.15, 0.05],
 ];
 
-export const DROP = { speed: 560, life: 3.2, radius: 11, ownGrace: 0.4, lead: 36 };
 export const HAZARD = {
-  pileLife: 24,
-  pileUses: 2,
-  pileRadius: 26,
-  wallLife: 20,
-  wallHalf: 46,
-  wallHits: 2,
-  wallImpact: 170,
-  dropBehind: 44,
-  armTime: 0.6,
+  wallHits: 2, // solid hits before a stone wall crumbles
+  wallHalf: 46, // half-length of the wall segment
+  wallRadius: 36, // contact distance (kart centre to wall segment)
+  wallCd: 0.6, // per-kart cooldown between hazard hits
+  arm: 0.55, // hazard arm time, so droppers never trip their own trap
+  life: 22, // hazards fade away after this long
+  pileUses: 2, // a leaf pile trips two karts before scattering
+  pileRadius: 30,
+  dropRadius: 12,
+  dropSpeed: 780,
+  dropLife: 2.2,
+  boxRadius: 36,
+  boxRespawn: 5,
 };
 
-/** Road geometry: sample spacing and half widths. The dirt shortcut is a straight cut across the
- * tightest "neck" of road found on the lap (two points close in the garden but shortcutSpanMin…
- * shortcutSpanMax of a lap apart along the road); lap checkpoints and item-box rows are placed
- * outside that window, so taking the dirt never skips a checkpoint. */
-export const TRACK = {
-  spacing: 8,
-  halfWidth: 76,
-  startHalfWidth: 92,
-  shortcutHalf: 42,
-  checkpointCount: 7,
-  shortcutSpanMin: 0.115,
-  shortcutSpanMax: 0.26,
-  neckChordMin: 340,
-};
+/** The field: six beetle karts, named after their shells. */
+export const KART_NAMES = ['Scarlet', 'Emerald', 'Cobalt', 'Amber', 'Onyx', 'Ivory'];
+export const KART_COLORS = ['#e0453a', '#2e9e5b', '#2f6fd0', '#e8a020', '#3a4048', '#efe6d0'];
+export const KART_DARK = ['#8f231c', '#175532', '#1b3f80', '#96630c', '#1b1f24', '#9a917c'];
 
-export const CAMERA = { lookahead: 0.3, lerp: 5.5 };
-
-/** The player drives Scarlet; the five rivals fill the rest of the grid in this order. */
-export const TEAMS = [
-  { name: 'Scarlet', body: '#e0453a', dark: '#a92f28', spot: '#f2907f' },
-  { name: 'Emerald', body: '#2fae62', dark: '#1f7d45', spot: '#93dcac' },
-  { name: 'Cobalt', body: '#3a6fe0', dark: '#28509f', spot: '#96b6f2' },
-  { name: 'Amber', body: '#f2a032', dark: '#b57318', spot: '#f8cf8a' },
-  { name: 'Onyx', body: '#3a3d44', dark: '#232529', spot: '#747781' },
-  { name: 'Ivory', body: '#f2efe6', dark: '#b3af9f', spot: '#ffffff' },
+export const TRACK_NAMES = ['Clover Loop', 'Thistle Rush'];
+export const TRACK_BLURBS = [
+  'a gentle parade ring around the clover beds',
+  'a long thorny gallop with one brambles cut',
 ];
-
-export const ORDINALS = ['1st', '2nd', '3rd', '4th', '5th', '6th'];
-
-export const PALETTE = {
-  grass: '#7cbb54',
-  grassStripe: '#74b24d',
-  grassDeep: '#69a846',
-  hedge: '#3f7d3c',
-  hedgeDark: '#356a33',
-  road: '#98917f',
-  roadEdge: '#6e6857',
-  curbRed: '#d94a3d',
-  curbWhite: '#f5f1e3',
-  checker: '#3a3a34',
-  dirt: '#b98a55',
-  dirtEdge: '#916337',
-  box: '#f2b632',
-  boxDark: '#8f6406',
-  ink: '#2c3524',
-  paper: '#f7f4e8',
-  panel: 'rgba(28, 42, 25, 0.82)',
-  panelEdge: '#141f12',
-  accent: '#f2a032',
-  gold: '#f2c14e',
-  hud: '#ffffff',
-  hudShadow: 'rgba(20, 30, 15, 0.6)',
-  sky: '#aee3ff',
-  sun: '#ffd95e',
-};
-
-export const FONT = '"Trebuchet MS", "Segoe UI", system-ui, sans-serif';
-
-/** Where the mute choice and the last picked track are kept (this browser only). */
-export const MUTE_KEY = 'beetle-dash.mute';
-export const TRACK_KEY = 'beetle-dash.track';
-
-/** Lap and race times as m:ss.cc; a dash until there is a time to show. */
-export function fmtTime(t) {
-  if (t == null || t < 0) return '–:––.––';
-  const m = Math.floor(t / 60);
-  const s = t - m * 60;
-  return `${m}:${s.toFixed(2).padStart(5, '0')}`;
-}
